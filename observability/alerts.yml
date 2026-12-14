@@ -1,0 +1,18 @@
+groups:
+  - name: inferops-slo
+    rules:
+      - alert: RegionDown
+        expr: gateway_backend_up == 0
+        for: 10s
+        labels: {severity: page}
+        annotations: {summary: "Region {{ $labels.region }} failing health checks", runbook: "docs/runbooks/region-down.md"}
+      - alert: HighErrorRate
+        expr: sum(rate(gateway_requests_total{status="error"}[1m])) / sum(rate(gateway_requests_total[1m])) > 0.05
+        for: 30s
+        labels: {severity: page}
+        annotations: {summary: "Error ratio above 5% (SLO: 99.5% availability)"}
+      - alert: TTFTp95High
+        expr: histogram_quantile(0.95, sum by (le, region) (rate(gateway_ttft_seconds_bucket[1m]))) > 0.5
+        for: 1m
+        labels: {severity: ticket}
+        annotations: {summary: "p95 TTFT above 500ms in {{ $labels.region }}"}
