@@ -1,13 +1,16 @@
 """End-to-end smoke test: starts 2 sims + gateway locally, kills a region, asserts failover."""
 import os, subprocess, sys, time, httpx
 
+# Get the project root directory (parent of tests directory)
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 def start(app_dir, port, env):
     return subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--port", str(port), "--log-level", "warning"],
-                            cwd=app_dir, env={**os.environ, **env})
+                            cwd=os.path.join(PROJECT_ROOT, app_dir), env={**os.environ, **env})
 
 procs = [start("services/inference-sim", 9001, {"REGION": "us", "TTFT_MS": "50"}),
          start("services/inference-sim", 9002, {"REGION": "in", "TTFT_MS": "120"}),
-         start("services/gateway", 9000, {"BACKENDS": "us=http://localhost:9001,in=http://localhost:9002", "HEALTH_INTERVAL": "0.5"})]
+         start("services/gateway", 9000, {"BACKENDS": "us=http://localhost:9001,in=http://localhost:9002", "HEALTH_INTERVAL": "0.5", "ALLOW_LOCALHOST": "true"})]
 try:
     time.sleep(3)
     body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 5}

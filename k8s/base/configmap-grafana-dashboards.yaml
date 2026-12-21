@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: inferops
+data:
+  overview.json: |
+    {
+      "title": "InferOps Overview",
+      "uid": "inferops",
+      "schemaVersion": 39,
+      "refresh": "5s",
+      "time": {
+        "from": "now-15m",
+        "to": "now"
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Requests/sec by region",
+          "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prom"},
+          "fieldConfig": {"defaults": {"unit": "reqps"}},
+          "targets": [
+            {"expr": "sum by (region) (rate(gateway_requests_total[1m]))", "legendFormat": "{{region}}", "refId": "A"}
+          ]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "p95 TTFT by region",
+          "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prom"},
+          "fieldConfig": {"defaults": {"unit": "s"}},
+          "targets": [
+            {"expr": "histogram_quantile(0.95, sum by (le, region) (rate(gateway_ttft_seconds_bucket[1m])))", "legendFormat": "{{region}}", "refId": "A"}
+          ]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Region health (1=up)",
+          "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prom"},
+          "fieldConfig": {"defaults": {"unit": "short"}},
+          "targets": [
+            {"expr": "gateway_backend_up", "legendFormat": "{{region}}", "refId": "A"}
+          ]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "Failovers/sec",
+          "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prom"},
+          "fieldConfig": {"defaults": {"unit": "short"}},
+          "targets": [
+            {"expr": "sum by (from_region) (rate(gateway_failovers_total[1m]))", "legendFormat": "{{region}}", "refId": "A"}
+          ]
+        }
+      ]
+    }

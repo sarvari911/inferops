@@ -1,0 +1,136 @@
+---
+- name: Bootstrap InferOps infrastructure
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    project_name: "inferops"
+    regions:
+      - name: "us"
+        cluster_name: "inferops-us"
+        aws_region: "us-east-1"
+      - name: "in"
+        cluster_name: "inferops-in"
+        aws_region: "ap-south-1"
+  
+  tasks:
+    - name: Check if kind is installed
+      command: kind version
+      register: kind_version
+      changed_when: false
+      failed_when: false
+    
+    - name: Install kind if not present
+      block:
+        - name: Download kind
+          get_url:
+            url: "https://kind.sigs.k8s.io/dl/v0.23.0/kind-windows-amd64"
+            dest: "{{ lookup('env', 'USERPROFILE') }}\\kind.exe"
+            mode: '0755'
+          when: ansible_os_family == 'Windows'
+        
+        - name: Download kind (Linux)
+          get_url:
+            url: "https://kind.sigs.k8s.io/dl/v0.23.0/kind-linux-amd64"
+            dest: "/usr/local/bin/kind"
+            mode: '0755'
+          when: ansible_os_family != 'Windows'
+      when: kind_version.rc != 0
+    
+    - name: Check if kubectl is installed
+      command: kubectl version --client
+      register: kubectl_version
+      changed_when: false
+      failed_when: false
+    
+    - name: Install kubectl if not present
+      block:
+        - name: Download kubectl (Windows)
+          get_url:
+            url: "https://dl.k8s.io/release/v1.28.0/bin/windows/amd64/kubectl.exe"
+            dest: "{{ lookup('env', 'USERPROFILE') }}\\kubectl.exe"
+            mode: '0755'
+          when: ansible_os_family == 'Windows'
+        
+        - name: Download kubectl (Linux)
+          get_url:
+            url: "https://dl.k8s.io/release/v1.28.0/bin/linux/amd64/kubectl"
+            dest: "/usr/local/bin/kubectl"
+            mode: '0755'
+          when: ansible_os_family != 'Windows'
+      when: kubectl_version.rc != 0
+    
+    - name: Check if Docker is running
+      command: docker info
+      register: docker_info
+      changed_when: false
+      failed_when: false
+    
+    - name: Create kind clusters for each region
+      block:
+        - name: Create kind cluster config
+          template:
+            src: kind-cluster.yaml.j2
+            dest: "/tmp/kind-{{ item.name }}.yaml"
+          loop: "{{ regions }}"
+          loop_control:
+            loop_var: region
+        
+        - name: Create kind cluster
+          command: "kind create cluster --config /tmp/kind-{{ region.name }}.yaml --name {{ region.cluster_name }}"
+          loop: "{{ regions }}"
+          loop_control:
+            loop_var: region
+          register: kind_create
+          changed_when: kind_create.rc == 0
+          failed_when: false
+      when: docker_info.rc == 0
+    
+    - name: Load Docker images into kind clusters
+      block:
+        - name: Build gateway image
+          command: docker build -t inferops/gateway:latest ./services/gateway
+          changed_when: false
+        
+        - name: Build inference-sim image
+          command: docker build -t inferops/inference-sim:latest ./services/inference-sim
+          changed_when: false
+        
+        - name: Load images into US cluster
+          command: "kind load docker-image inferops/gateway:latest inferops/inference-sim:latest --name inferops-us"
+          changed_when: false
+        
+        - name: Load images into IN cluster
+          command: "kind load docker-image inferops/gateway:latest inferops/inference-sim:latest --name inferops-in"
+          changed_when: false
+      when: docker_info.rc == 0
+    
+    - name: Deploy Kubernetes manifests
+      block:
+        - name: Apply US overlay
+          command: "kubectl apply -k k8s/overlays/us --context kind-inferops-us"
+          changed_when: false
+        
+        - name: Apply IN overlay
+          command: "kubectl apply -k k8s/overlays/in --context kind-inferops-in"
+          changed_when: false
+      when: docker_info.rc == 0
+    
+    - name: Wait for deployments to be ready
+      block:
+        - name: Wait for US gateway
+          command: "kubectl wait --for=condition=available --timeout=300s deployment/gateway -n inferops --context kind-inferops-us"
+          changed_when: false
+        
+        - name: Wait for US simulators
+          command: "kubectl wait --for=condition=available --timeout=300s deployment/sim-us -n inferops --context kind-inferops-us"
+          changed_when: false
+        
+        - name: Wait for IN gateway
+          command: "kubectl wait --for=condition=available --timeout=300s deployment/gateway -n inferops --context kind-inferops-in"
+          changed_when: false
+        
+        - name: Wait for IN simulators
+          command: "kubectl wait --for=condition=available --timeout=300s deployment/sim-in -n inferops --context kind-inferops-in"
+          changed_when: false
+      when: docker_info.rc == 0

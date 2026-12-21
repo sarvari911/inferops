@@ -1,0 +1,34 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway-pdb
+  namespace: inferops
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: gateway
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sim-us-pdb
+  namespace: inferops
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: inference-sim
+      region: us
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sim-in-pdb
+  namespace: inferops
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: inference-sim
+      region: in

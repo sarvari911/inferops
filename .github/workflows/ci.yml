@@ -1,0 +1,214 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      
+      - name: Install linting tools
+        run: |
+          pip install hadolint yamllint
+      
+      - name: Lint Dockerfiles
+        run: |
+          hadolint services/gateway/Dockerfile
+          hadolint services/inference-sim/Dockerfile
+      
+      - name: Lint YAML files
+        run: |
+          yamllint -c .yamllint.yaml .
+      
+      - name: Lint Python code
+        run: |
+          pip install ruff
+          ruff check services/gateway/app.py services/inference-sim/app.py
+
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      
+      - name: Install dependencies
+        run: |
+          pip install -r services/gateway/requirements.txt
+          pip install -r services/inference-sim/requirements.txt
+          pip install pytest pytest-asyncio httpx
+      
+      - name: Run smoke test
+        run: |
+          python tests/smoke.py
+      
+      - name: Run security tests
+        run: |
+          python tests/security_test.py
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+      
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: 'trivy-results.sarif'
+      
+      - name: Run Trivy on Docker images
+        run: |
+          docker build -t inferops/gateway:latest ./services/gateway
+          docker build -t inferops/inference-sim:latest ./services/inference-sim
+          trivy image --severity HIGH,CRITICAL inferops/gateway:latest
+          trivy image --severity HIGH,CRITICAL inferops/inference-sim:latest
+
+  build:
+    name: Build and Push Images
+    needs: [lint, test, security-scan]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Extract metadata for Gateway
+        id: meta-gateway
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/gateway
+          tags: |
+            type=ref,event=branch
+            type=sha
+      
+      - name: Build and push Gateway
+        uses: docker/build-push-action@v5
+        with:
+          context: ./services/gateway
+          push: true
+          tags: ${{ steps.meta-gateway.outputs.tags }}
+          labels: ${{ steps.meta-gateway.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      
+      - name: Extract metadata for Inference Sim
+        id: meta-sim
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/inference-sim
+          tags: |
+            type=ref,event=branch
+            type=sha
+      
+      - name: Build and push Inference Sim
+        uses: docker/build-push-action@v5
+        with:
+          context: ./services/inference-sim
+          push: true
+          tags: ${{ steps.meta-sim.outputs.tags }}
+          labels: ${{ steps.meta-sim.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-staging:
+    name: Deploy to Staging
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Configure kubectl
+        uses: azure/k8s-set-context@v1
+        with:
+          kubeconfig: ${{ secrets.STAGING_KUBECONFIG }}
+      
+      - name: Deploy to staging
+        run: |
+          kubectl apply -k k8s/overlays/us
+          kubectl apply -k k8s/overlays/in
+      
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/gateway -n inferops --timeout=300s
+          kubectl rollout status deployment/sim-us -n inferops --timeout=300s
+          kubectl rollout status deployment/sim-in -n inferops --timeout=300s
+
+  deploy-production:
+    name: Deploy to Production
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Configure kubectl
+        uses: azure/k8s-set-context@v1
+        with:
+          kubeconfig: ${{ secrets.PRODUCTION_KUBECONFIG }}
+      
+      - name: Canary deployment
+        run: |
+          # Deploy canary (10% traffic)
+          kubectl set image deployment/gateway gateway=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/gateway:${{ github.sha }} -n inferops
+          kubectl rollout status deployment/gateway -n inferops --timeout=300s
+      
+      - name: Run smoke tests against canary
+        run: |
+          # Run integration tests against canary
+          python tests/smoke.py --endpoint=https://canary.inferops.example.com
+      
+      - name: Promote to full production
+        if: success()
+        run: |
+          # Full rollout
+          kubectl rollout restart deployment/gateway -n inferops
+          kubectl rollout status deployment/gateway -n inferops --timeout=300s
+      
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          kubectl rollout undo deployment/gateway -n inferops

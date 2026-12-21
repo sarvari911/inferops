@@ -1,0 +1,54 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: inferops
+  labels:
+    app: gateway
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app: gateway
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-us
+  namespace: inferops
+  labels:
+    app: inference-sim
+    region: us
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app: inference-sim
+    region: us
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sim-in
+  namespace: inferops
+  labels:
+    app: inference-sim
+    region: in
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app: inference-sim
+    region: in
